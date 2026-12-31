@@ -1,6 +1,14 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import {
+  Archive,
   Award,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Image as ImageIcon,
+  Paperclip,
+  Undo2,
+  Upload,
   BookOpenCheck,
   CalendarClock,
   CheckCircle2,
@@ -32,7 +40,36 @@ import {
   type TrackerState,
   type Workflow,
   safeLink,
+  backup,
+  type BackupPreview,
+  type CertificateMeta,
 } from "./store";
+import {
+  backupEntries,
+  deleteCertificateFile,
+  formatBytes,
+  getCertificateFile,
+  prepareCertificateFile,
+  pruneCertificateFiles,
+  restoreUndoSnapshot,
+  saveCertificateFile,
+  snapshotForUndo,
+  writeRestoredFiles,
+  type PreparedFile,
+} from "./files";
+
+function downloadText(filename: string, text: string, type: string) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+export type FileChange = { kind: "keep" } | { kind: "set"; file: PreparedFile } | { kind: "remove" };
 
 // ---------------------------------------------------------------------------
 // Labels and small helpers
@@ -157,6 +194,84 @@ function Modal({ title, onClose, children, testId }: { title: string; onClose: (
   );
 }
 
+// Small preview for image certificates; a PDF shows a document icon.
+function CertificateThumb({ certId, meta }: { certId: number; meta: CertificateMeta }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (meta.type === "application/pdf") return;
+    let made: string | null = null;
+    let live = true;
+    getCertificateFile(certId)
+      .then((f) => {
+        if (f && live) {
+          made = URL.createObjectURL(f.blob);
+          setUrl(made);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [certId, meta.addedAt, meta.type]);
+  if (meta.type === "application/pdf" || !url) {
+    return (
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--violet)]">
+        {meta.type === "application/pdf" ? <FileText size={18} /> : <ImageIcon size={18} />}
+      </span>
+    );
+  }
+  return <img src={url} alt="" className="h-10 w-10 shrink-0 rounded-lg border border-[var(--border)] object-cover" />;
+}
+
+// Shows a stored certificate file in a dialog, with a download link.
+function CertificateViewer({ cert, onClose }: { cert: CertificationView; onClose: () => void }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let made: string | null = null;
+    let live = true;
+    getCertificateFile(cert.id)
+      .then((f) => {
+        if (!live) return;
+        if (!f) {
+          setError("The file isn't in this browser's storage any more. Edit the certification to add it again.");
+          return;
+        }
+        made = URL.createObjectURL(f.blob);
+        setUrl(made);
+      })
+      .catch((e) => live && setError(e instanceof Error ? e.message : "The file couldn't be opened."));
+    return () => {
+      live = false;
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [cert.id]);
+  const meta = cert.certificate;
+  return (
+    <Modal title={`Certificate: ${cert.name}`} onClose={onClose} testId="file-viewer">
+      {error && <FormError error={error} />}
+      {url && meta && (
+        <>
+          {meta.type === "application/pdf" ? (
+            <iframe src={url} title={meta.name} className="h-[65vh] w-full rounded-lg border border-[var(--border)] bg-white" />
+          ) : (
+            <img src={url} alt={`Certificate for ${cert.name}`} data-testid="file-viewer-image" className="max-h-[65vh] w-full rounded-lg border border-[var(--border)] object-contain" />
+          )}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--dim)]">
+            <span>
+              {meta.name} · {formatBytes(meta.size)} · added {fmtStamp(meta.addedAt)}
+            </span>
+            <a href={url} download={meta.name} data-testid="file-viewer-download" className={btnPrimary}>
+              <Download size={15} /> Download
+            </a>
+          </div>
+        </>
+      )}
+    </Modal>
+  );
+}
+
 function FormError({ error }: { error: string | null }) {
   if (!error) return null;
   return (
@@ -250,26 +365,37 @@ function formToCert(form: CertFormState): CertificationInput {
 function CertForm({
   initial,
   categories,
+  currentFile,
   onSubmit,
   onCancel,
 }: {
   initial: CertFormState;
   categories: Category[];
-  onSubmit: (input: CertificationInput) => void;
+  currentFile?: CertificateMeta | null;
+  onSubmit: (input: CertificationInput, fileChange: FileChange) => Promise<void> | void;
   onCancel: () => void;
 }) {
   const [form, setForm] = useState<CertFormState>(initial);
   const [error, setError] = useState<string | null>(null);
+  const [fileChange, setFileChange] = useState<FileChange>({ kind: "keep" });
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const set = (patch: Partial<CertFormState>) => setForm((f) => ({ ...f, ...patch }));
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
+    setSaving(true);
     try {
-      onSubmit(formToCert(form));
+      await onSubmit(formToCert(form), fileChange);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save the certification.");
+    } finally {
+      setSaving(false);
     }
   };
+
+  const shownFile: CertificateMeta | null =
+    fileChange.kind === "set" ? fileChange.file.meta : fileChange.kind === "remove" ? null : (currentFile ?? null);
 
   return (
     <form onSubmit={submit} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -345,10 +471,51 @@ function CertForm({
         <textarea id="cert-notes" data-testid="cert-notes" className={inputCls} rows={3} value={form.notes} onChange={(e) => set({ notes: e.target.value })} maxLength={2000} />
       </div>
       <div className="sm:col-span-2">
+        <span className={labelCls}>Certificate file</span>
+        <div className="rounded-lg border border-dashed border-[var(--border)] bg-[var(--bg)] p-3">
+          {shownFile ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm" data-testid="cert-file-current">
+              <span className="flex min-w-0 items-center gap-2">
+                {shownFile.type === "application/pdf" ? <FileText size={16} className="shrink-0 text-[var(--violet)]" /> : <ImageIcon size={16} className="shrink-0 text-[var(--violet)]" />}
+                <span className="truncate">{shownFile.name}</span>
+                <span className="shrink-0 text-xs text-[var(--dim)]">{formatBytes(shownFile.size)}</span>
+              </span>
+              <button type="button" data-testid="cert-file-remove" className={btnGhost} onClick={() => setFileChange({ kind: "remove" })}>
+                <Trash2 size={14} /> Remove
+              </button>
+            </div>
+          ) : (
+            <p className="text-sm text-[var(--dim)]">No file yet. Add the PDF, JPEG or PNG of your certificate (up to 10 MB).</p>
+          )}
+          <label className={`${btnGhost} mt-2 cursor-pointer`}>
+            <Upload size={14} /> {shownFile ? "Replace file" : "Choose file"}
+            <input
+              type="file"
+              data-testid="cert-file"
+              className="sr-only"
+              accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png"
+              onChange={async (e) => {
+                const chosen = e.target.files?.[0];
+                e.target.value = "";
+                if (!chosen) return;
+                setFileError(null);
+                try {
+                  setFileChange({ kind: "set", file: await prepareCertificateFile(chosen) });
+                } catch (err) {
+                  setFileError(err instanceof Error ? err.message : "That file can't be used.");
+                }
+              }}
+            />
+          </label>
+          <p className="mt-2 text-xs text-[var(--dim)]">Kept in this browser only, and included in backups.</p>
+          <FormError error={fileError} />
+        </div>
+      </div>
+      <div className="sm:col-span-2">
         <FormError error={error} />
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" className={btnGhost} onClick={onCancel}>Cancel</button>
-          <button type="submit" data-testid="cert-save" className={btnPrimary}>Save certification</button>
+          <button type="submit" data-testid="cert-save" className={btnPrimary} disabled={saving}>{saving ? "Saving…" : "Save certification"}</button>
         </div>
       </div>
     </form>
@@ -536,12 +703,14 @@ function CertCard({
   onEdit,
   onRenew,
   onDelete,
+  onViewFile,
 }: {
   cert: CertificationView;
   categoryName: string | null;
   onEdit: () => void;
   onRenew: () => void;
   onDelete: () => void;
+  onViewFile: () => void;
 }) {
   const creditPct =
     cert.creditsEarned != null && cert.creditsRequired != null && cert.creditsRequired > 0
@@ -625,6 +794,20 @@ function CertCard({
         <a className="mt-2 inline-flex items-center gap-1 text-sm text-[var(--accent)] hover:underline" href={safeLink(cert.portalUrl)} target="_blank" rel="noreferrer">
           Issuer portal <ExternalLink size={13} />
         </a>
+      )}
+      {cert.certificate && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm" data-testid={`cert-file-${cert.id}`}>
+          <CertificateThumb certId={cert.id} meta={cert.certificate} />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate">{cert.certificate.name}</span>
+            <span className="block text-xs text-[var(--dim)]">
+              Certificate · {cert.certificate.type === "application/pdf" ? "PDF" : cert.certificate.type === "image/png" ? "PNG" : "JPEG"} · {formatBytes(cert.certificate.size)}
+            </span>
+          </span>
+          <button type="button" data-testid={`cert-file-view-${cert.id}`} className={btnGhost} onClick={onViewFile}>
+            <Paperclip size={14} /> View
+          </button>
+        </div>
       )}
     </article>
   );
@@ -729,7 +912,208 @@ type Dialog =
   | { kind: "pbq-new" }
   | { kind: "pbq-edit"; pbq: Pbq }
   | { kind: "pbq-log"; pbq: Pbq }
-  | { kind: "pbq-delete"; pbq: Pbq };
+  | { kind: "pbq-delete"; pbq: Pbq }
+  | { kind: "backup" }
+  | { kind: "file-view"; cert: CertificationView };
+
+function daysAgo(iso: string): string {
+  const days = Math.floor((Date.now() - Date.parse(iso)) / 86_400_000);
+  if (days <= 0) return "today";
+  if (days === 1) return "yesterday";
+  return `${days} days ago`;
+}
+
+// Backup, restore and spreadsheet export in one dialog.
+function BackupDialog({ state, onChanged, onClose }: { state: TrackerState; onChanged: () => void; onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [pending, setPending] = useState<{ name: string; text: string; preview: BackupPreview } | null>(null);
+  const [confirmReplace, setConfirmReplace] = useState(false);
+  const [canUndo, setCanUndo] = useState(() => backup.canUndoRestore());
+
+  const ownCount =
+    state.certifications.filter((c) => !c.isDemo).length + state.pbqs.filter((p) => !p.isDemo).length;
+  const changedSince = !!state.lastChangedAt && (!state.lastBackupAt || state.lastChangedAt > state.lastBackupAt);
+  const fileCount = state.certifications.filter((c) => c.certificate).length;
+
+  const guard = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Something went wrong.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+  const doRestore = (mode: "replace" | "merge") =>
+    guard(async () => {
+      if (!pending) return;
+      await snapshotForUndo();
+      const result = backup.restoreBackup(pending.text, mode);
+      await writeRestoredFiles(result.files, mode === "replace");
+      await pruneCertificateFiles(store.getState().certifications.map((c) => c.id));
+      onChanged();
+      setPending(null);
+      setConfirmReplace(false);
+      setCanUndo(true);
+      const skipped = result.skipped.certifications + result.skipped.pbqs;
+      setMessage(
+        `Restored ${plural(result.added.certifications, "certification")}, ${plural(result.added.pbqs, "PBQ")} and ${plural(result.added.files, "certificate file")}.` +
+          (skipped ? ` Skipped ${plural(skipped, "duplicate")} already here.` : ""),
+      );
+    });
+
+  return (
+    <Modal title="Backup and export" onClose={onClose} testId="backup-dialog">
+      <section>
+        <h3 className="flex items-center gap-2 text-sm font-semibold"><Archive size={15} className="text-[var(--accent)]" /> Back up everything</h3>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          One file with every category, certification, PBQ and certificate file. Keep it somewhere safe, like your cloud drive, so a cleared
+          browser or a new device doesn&apos;t cost you your records.
+        </p>
+        <p className="mt-2 text-sm" data-testid="backup-status">
+          {state.lastBackupAt ? `Last backup ${daysAgo(state.lastBackupAt)}` : "No backup yet"}
+          {changedSince && ownCount > 0 ? ", and you've made changes since." : "."}
+        </p>
+        <button
+          type="button"
+          data-testid="backup-download"
+          className={`${btnPrimary} mt-3`}
+          disabled={busy}
+          onClick={() =>
+            guard(async () => {
+              const files = await backupEntries();
+              const { filename, text } = backup.exportBackup(files);
+              downloadText(filename, text, "application/json");
+              onChanged();
+              setMessage(`Saved ${filename}${fileCount ? ` with ${plural(fileCount, "certificate file")}` : ""}.`);
+            })
+          }
+        >
+          <Download size={15} /> Download backup
+        </button>
+      </section>
+
+      <section className="mt-6 border-t border-[var(--border)] pt-5">
+        <h3 className="flex items-center gap-2 text-sm font-semibold"><Upload size={15} className="text-[var(--accent)]" /> Restore from a backup</h3>
+        <p className="mt-1 text-sm text-[var(--dim)]">Pick a backup file. Nothing changes until you choose how to restore it.</p>
+        <label className={`${btnGhost} mt-3 cursor-pointer`}>
+          <Upload size={14} /> Choose backup file
+          <input
+            type="file"
+            data-testid="restore-file"
+            className="sr-only"
+            accept="application/json,.json"
+            onChange={(e) => {
+              const chosen = e.target.files?.[0];
+              e.target.value = "";
+              if (!chosen) return;
+              void guard(async () => {
+                setPending(null);
+                setConfirmReplace(false);
+                const text = await chosen.text();
+                setPending({ name: chosen.name, text, preview: backup.previewBackup(text) });
+              });
+            }}
+          />
+        </label>
+        {pending && (
+          <div className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 text-sm" data-testid="restore-preview">
+            <p>
+              <strong>{pending.name}</strong>
+              {pending.preview.exportedAt ? `, made ${fmtStamp(pending.preview.exportedAt)}` : ""}, holds{" "}
+              {plural(pending.preview.certifications, "certification")}, {plural(pending.preview.pbqs, "PBQ")},{" "}
+              {plural(pending.preview.categories, "category", "categories")} and {plural(pending.preview.files, "certificate file")}.
+              {pending.preview.samples > 0 ? ` ${plural(pending.preview.samples, "of them is sample data", "of them are sample data")}.` : ""}
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" data-testid="restore-merge" className={btnPrimary} disabled={busy} onClick={() => doRestore("merge")}>
+                Add to what&apos;s here
+              </button>
+              {!confirmReplace ? (
+                <button type="button" data-testid="restore-replace" className={btnDanger} disabled={busy} onClick={() => setConfirmReplace(true)}>
+                  Replace everything
+                </button>
+              ) : (
+                <button type="button" data-testid="restore-replace-confirm" className={btnDanger} disabled={busy} onClick={() => doRestore("replace")}>
+                  Yes, replace all {state.certifications.length + state.pbqs.length} current records
+                </button>
+              )}
+            </div>
+            <p className="mt-2 text-xs text-[var(--dim)]">
+              Adding skips certifications and PBQs you already have. Either way you can undo the restore afterwards.
+            </p>
+          </div>
+        )}
+        {canUndo && (
+          <button
+            type="button"
+            data-testid="restore-undo"
+            className={`${btnGhost} mt-3`}
+            disabled={busy}
+            onClick={() =>
+              guard(async () => {
+                backup.undoRestore();
+                await restoreUndoSnapshot();
+                await pruneCertificateFiles(store.getState().certifications.map((c) => c.id));
+                onChanged();
+                setCanUndo(false);
+                setMessage("Put things back as they were before the last restore.");
+              })
+            }
+          >
+            <Undo2 size={14} /> Undo last restore
+          </button>
+        )}
+      </section>
+
+      <section className="mt-6 border-t border-[var(--border)] pt-5">
+        <h3 className="flex items-center gap-2 text-sm font-semibold"><FileSpreadsheet size={15} className="text-[var(--accent)]" /> Export to a spreadsheet</h3>
+        <p className="mt-1 text-sm text-[var(--dim)]">CSV files that open in Excel, Google Sheets or Numbers. These are for reading and sharing; restore uses the backup file.</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button
+            type="button"
+            data-testid="export-certs-csv"
+            className={btnGhost}
+            onClick={() => {
+              const { filename, text } = backup.certificationsCsv();
+              downloadText(filename, text, "text/csv");
+              setMessage(`Saved ${filename}.`);
+            }}
+          >
+            <FileSpreadsheet size={14} /> Certifications
+          </button>
+          <button
+            type="button"
+            data-testid="export-pbqs-csv"
+            className={btnGhost}
+            onClick={() => {
+              const { filename, text } = backup.pbqsCsv();
+              downloadText(filename, text, "text/csv");
+              setMessage(`Saved ${filename}.`);
+            }}
+          >
+            <FileSpreadsheet size={14} /> PBQs
+          </button>
+        </div>
+      </section>
+
+      {message && (
+        <p className="mt-5 flex items-start gap-2 rounded-lg border border-emerald-400/30 bg-emerald-400/10 px-3 py-2 text-sm text-emerald-200" data-testid="backup-message">
+          <CheckCircle2 size={16} className="mt-0.5 shrink-0" /> {message}
+        </p>
+      )}
+      <FormError error={error} />
+    </Modal>
+  );
+}
 
 export function App() {
   const [state, setState] = useState<TrackerState>(() => store.getState());
@@ -752,6 +1136,29 @@ export function App() {
     const reviewsDue = state.pbqs.filter((p) => p.nextReview && p.nextReview <= todayStr()).length;
     return { total: state.certifications.length, dueSoon, expired, pbqs: state.pbqs.length, reviewsDue };
   }, [state]);
+
+  const ownRecords = state.certifications.some((c) => !c.isDemo) || state.pbqs.some((p) => !p.isDemo);
+  const needsBackup =
+    ownRecords && !!state.lastChangedAt && (!state.lastBackupAt || state.lastChangedAt > state.lastBackupAt);
+
+  // Clear out any stored files whose certification is gone (for example after
+  // the browser's localStorage was cleared but its file storage wasn't).
+  useEffect(() => {
+    pruneCertificateFiles(store.getState().certifications.map((c) => c.id)).catch(() => {});
+  }, []);
+  const pruneFiles = () => {
+    pruneCertificateFiles(store.getState().certifications.map((c) => c.id)).catch(() => {});
+  };
+
+  const applyFileChange = async (certId: number, change: FileChange) => {
+    if (change.kind === "set") {
+      await saveCertificateFile(certId, change.file);
+      store.setCertificate(certId, change.file.meta);
+    } else if (change.kind === "remove") {
+      store.setCertificate(certId, null);
+      await deleteCertificateFile(certId);
+    }
+  };
 
   const hasDemo = state.certifications.some((c) => c.isDemo) || state.pbqs.some((p) => p.isDemo);
   const isEmpty = state.certifications.length === 0 && state.pbqs.length === 0 && state.categories.length === 0;
@@ -787,17 +1194,29 @@ export function App() {
               {state.lastCheckedAt ? `Last checked ${fmtStamp(state.lastCheckedAt)}.` : "Not checked yet. Press Refresh status to stamp it."}
             </p>
           </div>
-          <button
-            type="button"
-            data-testid="refresh-status"
-            className={btnGhost}
-            onClick={() => {
-              store.refreshRenewalStatus();
-              refresh();
-            }}
-          >
-            <RefreshCw size={15} /> Refresh status
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" data-testid="open-backup" className={`${btnGhost} relative`} onClick={() => setDialog({ kind: "backup" })}>
+              <Archive size={15} /> Backup &amp; export
+              {needsBackup && (
+                <span
+                  data-testid="backup-nudge"
+                  title="You have changes that aren't in a backup yet"
+                  className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-[var(--warn)]"
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              data-testid="refresh-status"
+              className={btnGhost}
+              onClick={() => {
+                store.refreshRenewalStatus();
+                refresh();
+              }}
+            >
+              <RefreshCw size={15} /> Refresh status
+            </button>
+          </div>
         </header>
 
         {/* Summary */}
@@ -846,6 +1265,7 @@ export function App() {
               className={btnGhost}
               onClick={() => {
                 store.clearDemoData();
+                pruneFiles();
                 refresh();
               }}
             >
@@ -937,6 +1357,7 @@ export function App() {
                     setDialog({ kind: "cert-renew", cert });
                   }}
                   onDelete={() => setDialog({ kind: "cert-delete", cert })}
+                  onViewFile={() => setDialog({ kind: "file-view", cert })}
                 />
               ))}
               {visibleCerts.length === 0 && (
@@ -995,21 +1416,27 @@ export function App() {
 
         <footer className="mt-12 border-t border-[var(--border)] pt-4 text-xs text-[var(--dim)]">
           Standalone build: your categories, certifications and PBQs are stored in this browser&apos;s localStorage
-          on this device only — nothing is sent anywhere, and there is no sync. Clearing the browser&apos;s site
-          data clears the tracker.
+          on this device only, with certificate files in its IndexedDB. Nothing is sent anywhere, and there is no
+          sync. Clearing the browser&apos;s site data clears the tracker, so keep a backup from Backup &amp; export.
         </footer>
       </div>
 
       {/* Dialogs */}
+      {dialog.kind === "backup" && <BackupDialog state={state} onChanged={refresh} onClose={close} />}
+      {dialog.kind === "file-view" && <CertificateViewer cert={dialog.cert} onClose={close} />}
       {dialog.kind === "cert-new" && (
         <Modal title="Add certification" onClose={close} testId="cert-form">
           <CertForm
             initial={EMPTY_CERT_FORM}
             categories={state.categories}
             onCancel={close}
-            onSubmit={(input) => {
-              store.createCertification(input);
-              refresh();
+            onSubmit={async (input, fileChange) => {
+              const created = store.createCertification(input);
+              try {
+                await applyFileChange(created.id, fileChange);
+              } finally {
+                refresh();
+              }
               close();
             }}
           />
@@ -1020,10 +1447,15 @@ export function App() {
           <CertForm
             initial={certToForm(dialog.cert)}
             categories={state.categories}
+            currentFile={dialog.cert.certificate ?? null}
             onCancel={close}
-            onSubmit={(input) => {
+            onSubmit={async (input, fileChange) => {
               store.updateCertification(dialog.cert.id, input);
-              refresh();
+              try {
+                await applyFileChange(dialog.cert.id, fileChange);
+              } finally {
+                refresh();
+              }
               close();
             }}
           />
@@ -1092,6 +1524,7 @@ export function App() {
               className={btnDanger}
               onClick={() => {
                 store.deleteCertification(dialog.cert.id);
+                pruneFiles();
                 refresh();
                 close();
               }}

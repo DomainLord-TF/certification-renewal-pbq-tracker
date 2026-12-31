@@ -1,6 +1,6 @@
 # 🎓 Certification Renewal & PBQ Tracker
 
-**[Screenshots](#-screenshots)** · **[Quick start](#-quick-start)** · **[Your data](#-your-data)** · **[Limits](#-honest-limits)** · **[Licence](#-licence)**
+**[Screenshots](#-screenshots)** · **[Quick start](#-quick-start)** · **[Backup](#-backup-restore-and-export)** · **[Your data](#-your-data)** · **[Limits](#-honest-limits)** · **[Licence](#-licence)**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-22d3ee.svg)](LICENSE)
 ![Runs in your browser](https://img.shields.io/badge/runs-100%25%20in%20your%20browser-a78bfa.svg)
@@ -10,7 +10,7 @@
 
 ### Track · Renew · Practise
 
-*Every certification renewal and every performance-based question (PBQ) you're drilling, in one dark-mode page: expiry countdowns, CE credit progress, renewal steps and fees, practice scores and review dates. Nothing lapses by surprise, and no weak topic stays weak.*
+*Every certification renewal and every performance-based question (PBQ) you're drilling, in one dark-mode page: expiry countdowns, CE credit progress, renewal steps and fees, a copy of each certificate, practice scores and review dates. Nothing lapses by surprise, and no weak topic stays weak.*
 
 [![Certifications view with sample data](docs/screenshots/hero.png)](docs/screenshots/hero.png)
 
@@ -34,6 +34,9 @@ own browser.
   expiry date: **Current** (more than 90 days left), **Due soon** (90 days or
   fewer) or **Expired**. Summary cards count what's tracked, due soon and
   expired. **Refresh status** stamps when you last checked.
+- 📎 **Certificate files:** keep the PDF, JPEG or PNG of each certificate (up to
+  10 MB) right on its record. Image certificates show a thumbnail, and any
+  file opens in a viewer with a Download button.
 - 🔁 **Mark as renewed:** enter the new cycle's dates and, if you like, reset CE
   credits to zero. The workflow status moves to Renewed.
 - 🎯 **PBQ practice:** one card per topic, with its certification, difficulty,
@@ -41,6 +44,11 @@ own browser.
   last and best score, last practised date, next review date, resource link
   and retake plan. **Log attempt** adds the attempt, records the score, keeps
   your best and can set the next review.
+- 💾 **Backup, restore and export:** one backup file holds everything,
+  certificate files included. Restore it on any browser by adding to what's
+  there or replacing it, then undo if you change your mind. Certifications and
+  PBQs also export as CSV for Excel, Google Sheets or Numbers. A small dot on
+  **Backup & export** shows when you have changes that aren't backed up.
 - 🧪 **Sample data:** one click loads three fictional certifications, three
   PBQs and two categories so you can try everything. Each one is marked
   "Sample", and clearing them never touches your own entries.
@@ -51,13 +59,24 @@ own browser.
 
 ## 📸 Screenshots
 
-All screenshots show the fictional sample data. The app itself starts empty.
+All screenshots show the fictional sample data and a made-up sample
+certificate. The app itself starts empty.
 
 ### Certifications
 
 | | | |
 |:---:|:---:|:---:|
 | [![Add a certification](docs/screenshots/add-certification.png)](docs/screenshots/add-certification.png)<br>**Add a certification**<br>Dates, CE credits with your own label, fee, portal link and steps. | [![Mark renewed](docs/screenshots/renew.png)](docs/screenshots/renew.png)<br>**Mark renewed**<br>Start the new cycle and reset CE credits in one step. | [![Categories](docs/screenshots/categories.png)](docs/screenshots/categories.png)<br>**Categories**<br>Filter by your own tabs, or see everything at once. |
+
+### Certificate files
+
+| | | |
+|:---:|:---:|:---:|
+| [![Add a certificate file](docs/screenshots/certificate-form.png)](docs/screenshots/certificate-form.png)<br>**Add the file**<br>Pick a PDF, JPEG or PNG when you add or edit a certification. | [![Certificate on the card](docs/screenshots/certificate-card.png)](docs/screenshots/certificate-card.png)<br>**Kept on the card**<br>Thumbnail, file type and size, with a View button. | [![Certificate viewer](docs/screenshots/certificate-viewer.png)](docs/screenshots/certificate-viewer.png)<br>**View and download**<br>Opens in the page; Download saves the original file. |
+
+### Backup and export
+
+[![Backup and export](docs/screenshots/backup-dialog.png)](docs/screenshots/backup-dialog.png)
 
 ### PBQ practice
 
@@ -95,12 +114,38 @@ bun test             # data-layer checks
 
 ---
 
+## 💾 Backup, restore and export
+
+Open **Backup & export** at the top of the page.
+
+- **Download backup** saves `pbq-tracker-backup-YYYY-MM-DD.json` with every
+  category, certification, PBQ and certificate file. Keep it somewhere you
+  trust, like your own cloud drive. It holds your credential IDs and
+  certificate images, so treat it like the certificates themselves.
+- **Restore** reads a backup and shows what's in it before anything changes:
+  - **Add to what's here** keeps your current records and adds the backup's.
+    A certification with the same name, issuer, credential ID and expiry, or a
+    PBQ with the same title and certification, is skipped.
+  - **Replace everything** makes the backup the whole tracker, after a
+    second press to confirm.
+  - **Undo last restore** puts things back as they were just before.
+- Every record in a backup is checked the same way as the forms, so a damaged
+  or edited file is refused with a reason instead of half-loading.
+- **Export to a spreadsheet** saves certifications and PBQs as CSV files.
+  They're for reading and sharing. To move your tracker, use the backup.
+
+---
+
 ## 🔒 Your data
 
 - Categories, certifications and PBQs are saved in your browser's
-  `localStorage` on the device you use. Nothing is sent anywhere, and there
-  is no sync between devices.
-- Clearing the site's data in your browser clears the tracker.
+  `localStorage`, and certificate files in its IndexedDB, on the device you
+  use. Nothing is sent anywhere, and there is no sync between devices.
+- Clearing the site's data in your browser clears the tracker, files
+  included. A backup file is how you keep a copy.
+- Certificate files are checked by their contents, not their names: only real
+  PDF, JPEG and PNG files are accepted, and they're stored unencrypted, like
+  everything else the browser keeps for the page.
 - The only outside request the page makes is for the IBM Plex fonts from
   Google Fonts. If they can't load, it falls back to system fonts and still
   works.
@@ -118,13 +163,19 @@ bun test             # data-layer checks
 - "Due soon" uses a fixed 90-day threshold.
 - There are no reminders or notifications. Open the tracker when a renewal
   matters.
-- There's no export or backup yet, so data stays on the one browser where
-  you entered it.
+- Backups are made when you press the button. There's no automatic or
+  scheduled backup.
+- A backup with many certificate files can be large, since files are stored
+  inside it as text.
 
 ---
 
 ## 🧾 Changelog
 
+- **1.1.0:** certificate files (PDF, JPEG, PNG) on each certification, with
+  thumbnails, a viewer and download; Backup & export with a full backup file,
+  restore by adding or replacing, undo, CSV export of certifications and PBQs,
+  and a reminder dot for changes that aren't backed up; more tests.
 - **1.0.1:** portal and resource links now open as proper web addresses
   (`https://` added when missing, other kinds of link refused); an expiry date
   before the issued date is refused, both when adding and when renewing;

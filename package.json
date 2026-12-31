@@ -4,7 +4,7 @@
     "react": "19.2.5",
     "react-dom": "19.2.5"
   },
-  "description": "Certification Renewal & PBQ Tracker \u2014 track certification renewals (issued/expiry dates, CE credit progress, renewal fees and steps, computed renewal status) and PBQ (performance-based question) practice (attempts, scores, review dates) across your own categories. Runs entirely in the browser; all records persist in localStorage and the tracker ships empty.",
+  "description": "Certification Renewal & PBQ Tracker: track certification renewals (issued/expiry dates, CE credit progress, renewal fees and steps, computed renewal status), keep a copy of each certificate (PDF, JPEG, PNG), and track PBQ practice. Runs entirely in the browser with backup, restore and CSV export; records stay in localStorage and certificate files in IndexedDB. Ships empty.",
   "devDependencies": {
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
@@ -21,5 +21,5 @@
     "test": "bun test"
   },
   "type": "module",
-  "version": "1.0.1"
+  "version": "1.1.0"
 }
