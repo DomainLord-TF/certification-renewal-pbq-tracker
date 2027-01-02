@@ -189,5 +189,5 @@ Open **Backup & export** at the top of the page.
 
 ## 📄 Licence
 
-[MIT](LICENSE) © 2026 Tanner Fortgang. Third-party packages and fonts are
+[MIT](LICENSE) © 2026 DomainLord-TF. Third-party packages and fonts are
 listed in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
